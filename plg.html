@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Plagiarism Checker — Simple Client-side Prototype</title>
+  <style>
+    :root{--bg:#f6f8fb;--card:#fff;--muted:#6b7280;--accent:#0ea5a4}
+    html,body{height:100%;margin:0;font-family:Inter,ui-sans-serif,system-ui,Arial;background:var(--bg);color:#0f172a}
+    .container{max-width:1100px;margin:36px auto;padding:20px}
+    header{display:flex;align-items:center;gap:16px;margin-bottom:18px}
+    h1{margin:0;font-size:20px}
+    p.lead{margin:0;color:var(--muted);font-size:13px}
+
+    .grid{display:grid;grid-template-columns:1fr 420px;gap:18px}
+    .card{background:var(--card);padding:16px;border-radius:12px;box-shadow:0 6px 18px rgba(11,19,43,0.06)}
+
+    label{display:block;font-weight:600;margin-bottom:8px}
+    textarea{width:100%;min-height:200px;padding:12px;border-radius:8px;border:1px solid #e6e9ef;resize:vertical;font-family:inherit}
+
+    .controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+    button{background:var(--accent);border:none;color:white;padding:10px 12px;border-radius:8px;cursor:pointer}
+    button.ghost{background:transparent;color:var(--accent);border:1px solid rgba(14,165,164,0.12)}
+
+    .sources{display:flex;flex-direction:column;gap:10px}
+    .source-item{display:flex;gap:8px;align-items:center;padding:8px;border-radius:8px;border:1px dashed #e6e9ef}
+    .source-item small{color:var(--muted)}
+
+    table{width:100%;border-collapse:collapse;margin-top:10px}
+    th,td{padding:8px;text-align:left;border-bottom:1px solid #f1f5f9}
+    th{font-size:13px;color:var(--muted)}
+
+    .highlighted{white-space:pre-wrap}
+    .match{background:rgba(14,165,164,0.2);border-radius:3px;padding:0 2px}
+
+    footer{margin-top:16px;color:var(--muted);font-size:13px}
+
+    @media (max-width:980px){.grid{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Plagiarism Checker — Client-side Prototype</h1>
+        <p class="lead">A simple, privacy-first demo that compares an input text against one or more source texts using k-word shingles and Jaccard similarity.</p>
+      </div>
+    </header>
+
+    <div class="grid">
+      <section class="card">
+        <label for="suspect">Suspect text (paste your text here)</label>
+        <textarea id="suspect" placeholder="Paste the text you want to check...">""</textarea>
+
+        <div class="controls">
+          <button id="addSourceBtn" class="ghost">Add source (paste)</button>
+          <label style="display:inline-block;">
+            <input id="fileInput" type="file" multiple style="display:none" />
+            <button class="ghost">Upload source files</button>
+          </label>
+          <button id="checkBtn">Run check</button>
+          <button id="clearBtn" class="ghost">Clear all</button>
+        </div>
+
+        <hr style="margin:14px 0;border:none;border-top:1px solid #eef2f7" />
+
+        <div id="resultsArea"></div>
+      </section>
+
+      <aside class="card">
+        <label>Sources</label>
+        <div class="sources" id="sourcesList">
+          <div class="source-item" id="noSources">No sources added — paste or upload files.</div>
+        </div>
+
+        <hr style="margin:12px 0;border:none;border-top:1px solid #eef2f7" />
+        <label>Settings</label>
+        <div style="display:flex;gap:10px;align-items:center;margin-top:8px">
+          <div>
+            <small>Shingle size (words)</small>
+            <div><input id="kShingle" type="number" value="5" min="2" max="12" style="width:72px;padding:6px;border-radius:6px;border:1px solid #e6e9ef"/></div>
+          </div>
+
+          <div style="margin-left:auto;text-align:right">
+            <small>Minimum match to report</small>
+            <div><input id="minPercent" type="number" value="5" min="0" max="100" style="width:72px;padding:6px;border-radius:6px;border:1px solid #e6e9ef"/></div>
+          </div>
+        </div>
+
+        <hr style="margin:12px 0;border:none;border-top:1px solid #eef2f7" />
+        <div>
+          <label>How it works (brief)</label>
+          <p style="color:var(--muted);font-size:13px">The system splits text into overlapping sequences of k words ("shingles"), then computes the Jaccard similarity between sets of shingles from the suspect text and each source. This is a simple, interpretable approach — not a production-grade plagiarism detection engine.</p>
+        </div>
+      </aside>
+    </div>
+
+    <footer>
+      <small>Note: This is a client-side demo. For production use you should integrate server-side document indexing, fuzzy matching, paraphrase detection models, and copyright-aware handling.</small>
+    </footer>
+  </div>
+
+  <script>
+    // Utilities: normalize text, tokenize, create shingles
+    function normalizeText(t){
+      return t.replace(/\s+/g,' ').trim().toLowerCase();
+    }
+
+    function tokenizeWords(t){
+      // remove punctuation but keep simple apostrophes inside words
+      return normalizeText(t).replace(/[^\w\s'-]+/g,'').split(/\s+/).filter(Boolean);
+    }
+
+    function getShingles(text, k){
+      const words = tokenizeWords(text);
+      const shingles = new Set();
+      const arr = [];
+      for(let i=0;i+ k<=words.length;i++){
+        const sh = words.slice(i,i+k).join(' ');
+        shingles.add(sh);
+        arr.push({shingle:sh,index:i});
+      }
+      return {set:shingles, list:arr};
+    }
+
+    function jaccard(setA, setB){
+      let inter=0;
+      setA.forEach(a=>{ if(setB.has(a)) inter++ });
+      const uni = new Set([...setA,...setB]);
+      return uni.size===0?0:inter/uni.size;
+    }
+
+    // Manage sources
+    const sources = []; // {id, name, text}
+    const sourcesList = document.getElementById('sourcesList');
+    const noSources = document.getElementById('noSources');
+
+    function renderSources(){
+      sourcesList.innerHTML='';
+      if(sources.length===0){ sourcesList.appendChild(noSources); return }
+      sources.forEach((s,idx)=>{
+        const div = document.createElement('div'); div.className='source-item';
+        const meta = document.createElement('div');
+        meta.style.flex='1';
+        meta.innerHTML = `<strong>${escapeHtml(s.name)}</strong><br><small>${s.text.slice(0,140).replace(/\n/g,' ')}${s.text.length>140?'...':''}</small>`;
+        const actions = document.createElement('div'); actions.style.display='flex'; actions.style.gap='8px';
+        const view = document.createElement('button'); view.className='ghost'; view.textContent='View'; view.onclick=()=>showSourcePreview(idx);
+        const del = document.createElement('button'); del.className='ghost'; del.textContent='Remove'; del.onclick=()=>{sources.splice(idx,1);renderSources();}
+        actions.appendChild(view); actions.appendChild(del);
+        div.appendChild(meta); div.appendChild(actions);
+        sourcesList.appendChild(div);
+      })
+    }
+
+    function addSource(name,text){
+      sources.push({id:Date.now()+Math.random(),name:name||('Source '+(sources.length+1)),text:text});
+      renderSources();
+    }
+
+    document.getElementById('addSourceBtn').addEventListener('click',()=>{
+      const val = prompt('Paste source text (one document).');
+      if(val) addSource('Pasted source',val);
+    });
+
+    // File upload
+    const fileInput = document.getElementById('fileInput');
+    fileInput.addEventListener('change', async (ev)=>{
+      const files = Array.from(ev.target.files);
+      for(const f of files){
+        const txt = await f.text();
+        addSource(f.name,txt);
+      }
+      fileInput.value='';
+    });
+
+    document.getElementById('clearBtn').addEventListener('click',()=>{
+      if(confirm('Clear suspect text and all sources?')){
+        document.getElementById('suspect').value=''; sources.length=0; renderSources(); document.getElementById('resultsArea').innerHTML='';
+      }
+    })
+
+    // Run check
+    document.getElementById('checkBtn').addEventListener('click',runCheck);
+
+    function runCheck(){
+      const suspect = document.getElementById('suspect').value.trim();
+      const k = parseInt(document.getElementById('kShingle').value)||5;
+      const minPercent = parseFloat(document.getElementById('minPercent').value)||0;
+      const resultsArea = document.getElementById('resultsArea');
+      resultsArea.innerHTML='';
+
+      if(!suspect){ alert('Please paste suspect text to check.'); return }
+      if(sources.length===0){ alert('Add at least one source to compare against.'); return }
+
+      const suspectSh = getShingles(suspect,k);
+
+      // compute similarity per source
+      const rows = [];
+      sources.forEach((s,idx)=>{
+        const srcSh = getShingles(s.text,k);
+        const score = jaccard(suspectSh.set,srcSh.set)*100;
+        rows.push({idx, name:s.name, score, srcSh});
+      });
+
+      // show table
+      const table = document.createElement('table');
+      table.innerHTML = '<thead><tr><th>Source</th><th>Similarity</th><th>Preview</th></tr></thead>';
+      const tbody = document.createElement('tbody');
+
+      rows.sort((a,b)=>b.score-a.score).forEach(r=>{
+        if(r.score < minPercent) return; // filter low matches
+        const tr = document.createElement('tr');
+        const nameTd = document.createElement('td'); nameTd.textContent = r.name;
+        const scoreTd = document.createElement('td'); scoreTd.textContent = r.score.toFixed(2) + '%';
+        const btnTd = document.createElement('td');
+        const viewBtn = document.createElement('button'); viewBtn.className='ghost'; viewBtn.textContent='View highlights'; viewBtn.onclick=()=>showHighlights(suspect, r.srcSh.list, k, r.name);
+        btnTd.appendChild(viewBtn);
+        tr.appendChild(nameTd); tr.appendChild(scoreTd); tr.appendChild(btnTd);
+        tbody.appendChild(tr);
+      });
+
+      table.appendChild(tbody);
+      resultsArea.appendChild(table);
+
+      if(tbody.children.length===0){ resultsArea.innerHTML = '<p style="color:var(--muted)">No sources exceeded the minimum similarity threshold.</p>'; }
+    }
+
+    // Highlighting
+    function showHighlights(suspectText, sourceShingleList, k, sourceName){
+      // build set of source shingles for quick lookup
+      const srcSet = new Set(sourceShingleList.map(x=>x.shingle));
+      const suspectNormalized = normalizeText(suspectText);
+
+      // Find matching shingle strings in the original suspect text (case-insensitive), but we need positions
+      // We'll search in the normalized version while keeping mapping to original char indices.
+
+      // Build mapping of normalized words to original spans
+      const orig = suspectText;
+      const words = orig.match(/\S+/g) || [];
+      const normWords = tokenizeWords(suspectText);
+      // Create a char index map: find start positions of each token in original
+      let charIndex = [];
+      let cursor = 0;
+      for(const w of words){
+        const idx = orig.indexOf(w, cursor);
+        if(idx===-1){ charIndex.push(cursor); cursor+=w.length+1; } else { charIndex.push(idx); cursor = idx + w.length; }
+      }
+
+      // We'll re-tokenize as per tokenizeWords to ensure alignment
+      const normTokens = tokenizeWords(suspectText);
+      // compute shingles from tokens to get token-level indexes
+      const matchesTokenRanges = [];
+      for(let i=0;i + k <= normTokens.length;i++){
+        const sh = normTokens.slice(i,i+k).join(' ');
+        if(srcSet.has(sh)){
+          matchesTokenRanges.push([i, i+k-1]);
+        }
+      }
+
+      // turn token ranges into character ranges using approximate mapping
+      // find positions of each normalized token in original by searching from last pos
+      const tokenCharPositions = [];
+      let searchPos = 0; // char pos to start searching
+      for(const t of normTokens){
+        const regex = new RegExp(escapeRegExp(t),'i');
+        const found = suspectText.toLowerCase().slice(searchPos).search(regex);
+        if(found===-1){ tokenCharPositions.push(searchPos); searchPos += t.length + 1; }
+        else{ const pos = searchPos + found; tokenCharPositions.push(pos); searchPos = pos + t.length; }
+      }
+
+      const charRanges = matchesTokenRanges.map(([a,b])=>{
+        const start = tokenCharPositions[a]||0;
+        const endToken = tokenCharPositions[b] || (tokenCharPositions[b-1]||0);
+        const end = (endToken + (normTokens[b] ? normTokens[b].length : 0)) || (start+1);
+        return [start, end];
+      });
+
+      // merge overlapping ranges
+      charRanges.sort((x,y)=>x[0]-y[0]);
+      const merged = [];
+      for(const r of charRanges){
+        if(merged.length===0) merged.push(r);
+        else{
+          const last = merged[merged.length-1];
+          if(r[0] <= last[1]) last[1] = Math.max(last[1], r[1]); else merged.push(r);
+        }
+      }
+
+      // build highlighted HTML
+      let out = '', lastIdx=0;
+      for(const [s,e] of merged){
+        out += escapeHtml(orig.slice(lastIdx,s));
+        out += `<span class="match">${escapeHtml(orig.slice(s,e))}</span>`;
+        lastIdx = e;
+      }
+      out += escapeHtml(orig.slice(lastIdx));
+
+      // show modal-like area
+      const html = `
+        <div class="card" style="position:fixed;left:20px;right:20px;top:40px;bottom:40px;overflow:auto;z-index:9999">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+            <strong>Matches against: ${escapeHtml(sourceName)}</strong>
+            <div><button class="ghost" id="closeHighlightsBtn">Close</button></div>
+          </div>
+          <div class="highlighted">${out}</div>
+        </div>`;
+
+      const wrapper = document.createElement('div'); wrapper.innerHTML = html; document.body.appendChild(wrapper);
+      document.getElementById('closeHighlightsBtn').addEventListener('click',()=>{ document.body.removeChild(wrapper); });
+    }
+
+    function showSourcePreview(idx){
+      const s = sources[idx];
+      const modal = document.createElement('div');
+      modal.innerHTML = `<div class="card" style="position:fixed;left:20px;right:20px;top:40px;bottom:40px;overflow:auto;z-index:9999">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <strong>Source: ${escapeHtml(s.name)}</strong>
+          <div><button class="ghost" id="closeSrcBtn">Close</button></div>
+        </div>
+        <pre style="white-space:pre-wrap">${escapeHtml(s.text)}</pre>
+      </div>`;
+      document.body.appendChild(modal);
+      document.getElementById('closeSrcBtn').addEventListener('click',()=>{ document.body.removeChild(modal); });
+    }
+
+    // Helpers
+    function escapeHtml(str){ return str.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+    function escapeRegExp(s){ return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+    // initial render
+    renderSources();
+  </script>
+</body>
+</html>
